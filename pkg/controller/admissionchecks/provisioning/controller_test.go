@@ -500,6 +500,70 @@ func TestPodSetUpdates(t *testing.T) {
 				},
 			},
 		},
+		"evicted workload that replaces another is merged without the replaced slice's counts": {
+			// The eviction stopped the job, so the request was created for all 5 pods, not for 3 more.
+			mergePolicy: new(kueue.IdenticalPodTemplates),
+			slices: []*kueue.Workload{
+				utiltestingapi.MakeWorkload("wl-prev", TestNamespace).
+					Creation(now.Add(-time.Hour)).
+					Annotation(workloadslicing.EnabledAnnotationKey, workloadslicing.EnabledAnnotationValue).
+					Annotation(kueue.WorkloadSliceNameAnnotation, "chain").
+					PodSets(
+						*utiltestingapi.MakePodSet("ps1", 1).Request(corev1.ResourceCPU, "1").Obj(),
+						*utiltestingapi.MakePodSet("ps2", 1).Request(corev1.ResourceCPU, "1").Obj(),
+					).
+					ReserveQuotaAt(utiltestingapi.MakeAdmission("q1").PodSets(
+						utiltestingapi.MakePodSetAssignment("ps1").Assignment(corev1.ResourceCPU, "flv1", "1").Count(1).Obj(),
+						utiltestingapi.MakePodSetAssignment("ps2").Assignment(corev1.ResourceCPU, "flv1", "1").Count(1).Obj(),
+					).Obj(), now).
+					AdmittedAt(true, now).
+					FinishedAt(now).
+					Obj(),
+			},
+			templates: []*corev1.PodTemplate{
+				utiltesting.MakePodTemplate("ppt-wl-check1-1-ps1", TestNamespace).
+					Containers(*utiltesting.MakeContainer().Name("c").Image(placeholderImage).WithResourceReq(corev1.ResourceCPU, "1").Obj()).
+					Obj(),
+			},
+			workload: utiltestingapi.MakeWorkload("wl", TestNamespace).
+				Annotation(workloadslicing.EnabledAnnotationKey, workloadslicing.EnabledAnnotationValue).
+				Annotation(kueue.WorkloadSliceNameAnnotation, "chain").
+				Annotation(workloadslicing.WorkloadSliceReplacementFor, TestNamespace+"/wl-prev").
+				PodSets(
+					*utiltestingapi.MakePodSet("ps1", 3).Request(corev1.ResourceCPU, "1").Obj(),
+					*utiltestingapi.MakePodSet("ps2", 2).Request(corev1.ResourceCPU, "1").Obj(),
+				).
+				ReserveQuotaAt(utiltestingapi.MakeAdmission("q1").PodSets(
+					utiltestingapi.MakePodSetAssignment("ps1").Assignment(corev1.ResourceCPU, "flv1", "1").Count(3).Obj(),
+					utiltestingapi.MakePodSetAssignment("ps2").Assignment(corev1.ResourceCPU, "flv1", "1").Count(2).Obj(),
+				).Obj(), now).
+				Condition(metav1.Condition{
+					Type:   kueue.WorkloadEvicted,
+					Status: metav1.ConditionFalse,
+					Reason: "QuotaReserved",
+				}).
+				Obj(),
+			request: utiltestingapi.MakeProvisioningRequest("wl-check1-1", TestNamespace).
+				PodSet("ppt-wl-check1-1-ps1", 5).
+				ProvisioningClass("class1").
+				Obj(),
+			want: []kueue.PodSetUpdate{
+				{
+					Name: "ps1",
+					Annotations: map[string]string{
+						autoscaling.ProvisioningRequestPodAnnotationKey: "wl-check1-1",
+						autoscaling.ProvisioningClassPodAnnotationKey:   "class1",
+					},
+				},
+				{
+					Name: "ps2",
+					Annotations: map[string]string{
+						autoscaling.ProvisioningRequestPodAnnotationKey: "wl-check1-1",
+						autoscaling.ProvisioningClassPodAnnotationKey:   "class1",
+					},
+				},
+			},
+		},
 		"listing the slices fails for a workload that replaces another": {
 			mergePolicy: new(kueue.IdenticalPodTemplates),
 			listErr:     errListWorkloads,
